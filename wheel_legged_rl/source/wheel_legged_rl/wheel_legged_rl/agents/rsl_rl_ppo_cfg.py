@@ -101,3 +101,67 @@ class Go2WPhase4PPORunnerCfg(WheelLeggedPPORunnerCfg):
     critic_warmup = CriticWarmupCfg()
     # the terrain curriculum climbs 10 rows; one move per episode (~42 iterations) at most
     max_iterations = 3000
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# palm_quad (palm-sized quadruped, ESP32-S3 brain): the actor must run in < 5 ms on the MCU -> small MLP
+# ---------------------------------------------------------------------------------------------------------------------
+
+PALM_ACTOR_HIDDEN_DIMS = [128, 128, 64]
+"""ESP32-S3 inference budget (5 ms / step); the critic runs only in training and is not constrained."""
+
+
+@configclass
+class PalmQuadPPORunnerCfg(WheelLeggedPPORunnerCfg):
+    experiment_name = "palm_quad"
+    wandb_project = "palm_quad"
+    max_iterations = 3000
+    policy = RslRlPpoActorCriticCfg(
+        init_noise_std=1.0,
+        actor_obs_normalization=False,
+        critic_obs_normalization=False,
+        actor_hidden_dims=PALM_ACTOR_HIDDEN_DIMS,
+        critic_hidden_dims=[512, 256, 128],
+        activation="elu",
+    )
+
+
+def _palm_runner(phase_tag: str, hz: int, init_from: str | None, warmup: bool, iterations: int, biped: bool):
+    suffix = "" if hz == 50 else f"_{hz}hz"
+
+    def __post_init__(self):
+        parent_post_init = getattr(PalmQuadPPORunnerCfg, "__post_init__", None)
+        if parent_post_init is not None:
+            parent_post_init(self)
+        self.experiment_name = "palm_quad_biped" if biped else "palm_quad"
+        self.run_name = phase_tag + suffix
+        self.init_from = (init_from + suffix + "$") if init_from else None
+        self.critic_warmup = CriticWarmupCfg() if warmup else None
+        self.max_iterations = iterations
+        if hz == 100:
+            # same horizon in seconds as 50 Hz: gamma^(2) ~ 0.99 per 20 ms, and twice the steps per rollout
+            self.num_steps_per_env = 48
+            self.algorithm.gamma = 0.995
+
+    return __post_init__
+
+
+_PALM_RUNNERS = {
+    # name: (run tag, init_from run tag, critic warm-up, iterations, biped)
+    "Phase1Flat": ("phase1_flat", None, False, 4000, False),
+    "Phase2Flat3Axis": ("phase2_flat3axis", "phase1_flat", False, 3000, False),
+    "Phase3DR": ("phase3_dr", "phase2_flat3axis", True, 3000, False),
+    "Biped1StandUp": ("biped1_standup", None, False, 4000, True),
+    "Biped2Balance": ("biped2_balance", "biped1_standup", True, 3000, True),
+    "Biped3Walk": ("biped3_walk", "biped2_balance", False, 4000, True),
+}
+for _name, (_tag, _init, _warm, _iters, _biped) in _PALM_RUNNERS.items():
+    for _hz in (50, 100):
+        _cls = f"PalmQuad{_name}{_hz}HzPPORunnerCfg"
+        globals()[_cls] = configclass(
+            type(
+                _cls,
+                (PalmQuadPPORunnerCfg,),
+                {"__post_init__": _palm_runner(_tag, _hz, _init, _warm, _iters, _biped), "__module__": __name__},
+            )
+        )

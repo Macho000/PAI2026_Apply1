@@ -1,0 +1,60 @@
+# palm_quad biped mode, stage 1 -- stand up on the rear legs from the four-leg stance (same robot, same 12 joints).
+#
+# Upright = nose up: gravity in the body frame -> (-1, 0, 0). The front legs may be used freely (arms /
+# counterweight) but touching the ground with them is penalised; the body touching the ground ends the episode.
+# Standing up loads the rear hip (thigh) and knee joints the most: watch Diagnostics/torque_utilization_p95 and the
+# torque criteria of the evaluation.
+# Base height target 0.075 m: rear hip height in the four-leg stance (~0.047) + hip_x (0.030). ESTIMATE.
+# An alive bonus keeps the penalty-only upright terms from rewarding an early fall.
+_base_: _common.yaml
+
+episode_length_s: 10.0
+
+commands:
+  base_velocity:
+    resampling_time_range: [10.0, 10.0]
+    rel_standing_envs: 1.0
+    ranges: {lin_vel_x: [0.0, 0.0], lin_vel_y: [0.0, 0.0], ang_vel_z: [0.0, 0.0]}
+    limit_ranges: {lin_vel_x: [0.0, 0.0], lin_vel_y: [0.0, 0.0], ang_vel_z: [0.0, 0.0]}
+
+terminations:
+  bad_orientation: null # upright is the goal
+
+rewards:
+  alive: 2.0
+  gravity_alignment: {weight: -1.0, params: {target: [-1.0, 0.0, 0.0]}} # ||g_b - (-1, 0, 0)||^2 in [0, 4]
+  base_height: {weight: -300.0, params: {target_height: 0.075}}
+  ang_vel_xy: -0.02
+  termination: -10.0
+  front_feet_contacts: -0.5
+  undesired_contacts: -1.0
+  action_rate: -0.01
+  joint_pos_limits_legs: -10.0
+  torque_utilization: {weight: -0.001, params: {peak: 0.1}}
+  feet_air_time: {weight: 0.5, params: {threshold: 0.1}} # on from the start for the biped (zero while cmd = 0)
+
+curriculum:
+  lin_vel_x_levels: null
+  lin_vel_y_levels: null
+  ang_vel_z_levels: null
+  terrain_levels: null
+
+evaluation:
+  num_envs: 64
+  skip_s: 3.0 # time allowed to stand up before the upright metrics start
+  legged:
+    height_ratio_threshold: 0.8
+    moving_command_threshold: 0.02
+    contact_threshold: 0.1
+    biped: {upright_cos: 0.866, nominal_height: 0.075} # upright = angle to vertical < 30 deg
+  figures: true
+  snapshot_times: [0.5, 1.5, 3.0, 6.0]
+  scenarios:
+    stand_up: [{command: [0.0, 0.0, 0.0], duration: 8.0}]
+  criteria:
+    fall_rate: {max: 0.01}
+    upright_ratio: {min: 0.95}
+    torque_p95_ratio: {max: 0.7}
+  selection_weights:
+    fall_rate: 10.0
+    upright_ratio: -1.0

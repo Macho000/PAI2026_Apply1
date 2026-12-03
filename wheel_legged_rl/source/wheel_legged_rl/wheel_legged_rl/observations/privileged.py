@@ -172,3 +172,47 @@ def command_delay(env: ManagerBasedEnv, asset_cfg: SceneEntityCfg) -> torch.Tens
     lag = actuator.positions_delay_buffer.time_lags.float()
     half = max((hi - lo) / 2.0, 0.5)
     return ((lag - (lo + hi) / 2.0) / half).unsqueeze(-1)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Small legged robot (palm_quad): battery voltage, backlash, armature, IMU error
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def battery_voltage(
+    env: ManagerBasedEnv, asset_cfg: SceneEntityCfg, center: float = 4.4, half_width: float = 0.8
+) -> torch.Tensor:
+    """[1] battery voltage of the robot [V] (``events.randomize_battery_voltage``); ``center`` if never sampled."""
+    volts = getattr(env, "battery_voltage", None)
+    if volts is None:
+        return torch.zeros(env.num_envs, 1, device=env.device)
+    return ((volts - center) / half_width).unsqueeze(-1)
+
+
+def backlash(
+    env: ManagerBasedEnv, asset_cfg: SceneEntityCfg, center_deg: float = 1.0, half_width_deg: float = 1.0
+) -> torch.Tensor:
+    """[J] full backlash per joint [deg at the output]."""
+    asset: Articulation = env.scene[asset_cfg.name]
+    play_deg = torch.rad2deg(2.0 * _actuator_values(asset, asset_cfg, "half_play"))
+    return (play_deg - center_deg) / half_width_deg
+
+
+def armature_scale(
+    env: ManagerBasedEnv, asset_cfg: SceneEntityCfg, center: float = 1.0, half_width: float = 0.5
+) -> torch.Tensor:
+    """[J] armature relative to the nominal value (``events.randomize_armature``)."""
+    asset: Articulation = env.scene[asset_cfg.name]
+    inertia = _actuator_values(asset, asset_cfg, "motor_inertia")
+    nominal = _actuator_values(asset, asset_cfg, "armature").clamp(min=1e-12)
+    return (inertia / nominal - center) / half_width
+
+
+def imu_error(
+    env: ManagerBasedEnv, rpy_half_width_deg: float = 2.0, gyro_bias_half_width: float = 0.05
+) -> torch.Tensor:
+    """[6] IMU mounting error roll / pitch / yaw and gyro bias x / y / z."""
+    rpy = getattr(env, "imu_mount_rpy", None)
+    if rpy is None:
+        return torch.zeros(env.num_envs, 6, device=env.device)
+    return torch.cat([torch.rad2deg(rpy) / rpy_half_width_deg, env.imu_gyro_bias / gyro_bias_half_width], dim=-1)

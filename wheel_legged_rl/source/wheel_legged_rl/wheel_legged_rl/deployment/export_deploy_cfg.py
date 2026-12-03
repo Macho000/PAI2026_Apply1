@@ -15,6 +15,9 @@ Extra sections ignored by the C++ controller but used by :mod:`.policy_interface
 
 Observation terms without a C++ implementation (``terrain_height_scan``) are listed in ``policy.cpp_unsupported``;
 the C++ controller needs a matching ``REGISTER_OBSERVATION`` before it can run such a policy.
+
+Robots without wheels (``palm_quad``) have no wheel section; ``perception`` is written only when a *policy*
+observation term reads the height scanner (the palm_quad height map is critic-only, so it has none).
 """
 
 from __future__ import annotations
@@ -24,6 +27,9 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
+HEIGHT_SCAN_TERMS = {"terrain_height_scan"}
+"""Policy observation terms that need a perception stack on the robot."""
 
 CPP_OBSERVATIONS = {
     "base_ang_vel",
@@ -207,6 +213,24 @@ def _obs_params(term_cfg: Any, num_joints: int) -> dict:
     return params
 
 
+def policy_uses_height_scan(policy_terms) -> bool:
+    return bool(HEIGHT_SCAN_TERMS & set(policy_terms))
+
+
+def robot_section(wl) -> dict:
+    """``robot`` section: names; wheel data only for robots with wheels, foot bodies for those without."""
+    out = {"name": wl.robot_name, "leg_joint_names": list(wl.leg_joint_names)}
+    if list(wl.wheel_joint_names):
+        out["wheel_joint_names"] = list(wl.wheel_joint_names)
+        out["wheel_radius"] = float(wl.wheel_radius)
+    feet = list(getattr(wl, "foot_body_names", None) or [])
+    if feet:
+        out["foot_body_names"] = feet
+    if getattr(wl, "nominal_bus_voltage", None):
+        out["nominal_bus_voltage"] = float(wl.nominal_bus_voltage)
+    return out
+
+
 def collect_from_env(env) -> dict:
     """Read the live environment (after ``gym.make``) and build the deploy dict."""
     env = getattr(env, "unwrapped", env)
@@ -257,7 +281,7 @@ def collect_from_env(env) -> dict:
 
     perception = None
     scanner_cfg = getattr(env.cfg.scene, "height_scanner", None)
-    if scanner_cfg is not None:
+    if scanner_cfg is not None and policy_uses_height_scan(om.active_terms["policy"]):
         pat = scanner_cfg.pattern_cfg
         perception = {
             "height_scan": {
@@ -279,12 +303,7 @@ def collect_from_env(env) -> dict:
         command_ranges=command_ranges,
         actions=actions,
         observations=observations,
-        robot={
-            "name": wl.robot_name,
-            "leg_joint_names": list(wl.leg_joint_names),
-            "wheel_joint_names": list(wl.wheel_joint_names),
-            "wheel_radius": float(wl.wheel_radius),
-        },
+        robot=robot_section(wl),
         perception=perception,
     )
 

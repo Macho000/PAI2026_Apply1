@@ -30,6 +30,16 @@ class EpisodeLog:
     wheel_contact: np.ndarray | None = None  # (T, W) bool
     reached_goal: bool | None = None  # terrain tasks: crossed the course
     valid: np.ndarray | None = None  # (T,) bool; False during transients (e.g. right after a command change)
+    # --- legged robots without wheels (palm_quad); None for the wheel-leg robots -------------------------------
+    base_height: np.ndarray | None = None  # (T,) [m] above the ground
+    body_contact: np.ndarray | None = None  # (T,) bool: base / hip / thigh touching anything
+    foot_contact: np.ndarray | None = None  # (T, F) bool
+    foot_height: np.ndarray | None = None  # (T, F) [m] above flat ground (0 when standing)
+    joint_torque: np.ndarray | None = None  # (T, J) [N m]
+    joint_vel: np.ndarray | None = None  # (T, J) [rad/s]
+    torque_peak: np.ndarray | None = None  # (J,) peak motoring torque Y1 x strength [N m]
+    knee_speed: np.ndarray | None = None  # (J,) T-N knee speed X1 x voltage scale [rad/s]
+    projected_gravity: np.ndarray | None = None  # (T, 3) gravity in the body frame (biped: upright = (-1, 0, 0))
     extra: dict = field(default_factory=dict)
 
     def __len__(self) -> int:
@@ -134,15 +144,129 @@ def wheel_slip_ratio(log: EpisodeLog, min_speed: float = 0.1) -> float:
     return float(np.mean(ratio[contact]))
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Legged robots without wheels (WP4 pass criteria of palm_quad)
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def _moving(log: EpisodeLog, skip: int, command_threshold: float) -> np.ndarray:
+    return _mask(log, skip) & (np.linalg.norm(log.command, axis=-1) >= command_threshold)
+
+
+def base_height_ok_ratio(
+    log: EpisodeLog, nominal: float, ratio: float = 0.8, skip: int = 0, command_threshold: float = 0.02
+) -> float:
+    """Fraction of the walking samples (``||cmd|| >= command_threshold``) with base height >= ``ratio * nominal``
+    ("prone" walking check). NaN if the robot was never commanded to move or the height is not recorded."""
+    if log.base_height is None:
+        return float("nan")
+    m = _moving(log, skip, command_threshold)
+    if not m.any():
+        return float("nan")
+    return float(np.mean(log.base_height[m] >= ratio * nominal))
+
+
+def body_contact_count(log: EpisodeLog) -> float:
+    """Number of contact onsets of the body / hips / thighs during the episode (0 is required)."""
+    if log.body_contact is None:
+        return float("nan")
+    c = np.asarray(log.body_contact, dtype=bool)
+    if len(c) == 0:
+        return 0.0
+    return float(c[0]) + float(np.sum(c[1:] & ~c[:-1]))
+
+
+def swing_peaks(contact: np.ndarray, height: np.ndarray, mask: np.ndarray | None = None) -> list[float]:
+    """Peak height of every complete swing (a run of non-contact samples between two contacts) of one foot.
+    A swing counts only if every sample of it is inside ``mask``."""
+    contact = np.asarray(contact, dtype=bool)
+    peaks = []
+    t, n = 0, len(contact)
+    while t < n:
+        if contact[t]:
+            t += 1
+            continue
+        start = t
+        while t < n and not contact[t]:
+            t += 1
+        if start == 0 or t == n:  # not bounded by contacts on both sides
+            continue
+        if mask is not None and not mask[start:t].all():
+            continue
+        peaks.append(float(np.max(height[start:t])))
+    return peaks
+
+
+def foot_clearance(log: EpisodeLog, skip: int = 0, command_threshold: float = 0.02) -> float:
+    """Mean peak swing height of the feet while walking [m] ("shuffling" check; NaN without complete swings)."""
+    if log.foot_contact is None or log.foot_height is None:
+        return float("nan")
+    m = _moving(log, skip, command_threshold)
+    peaks = []
+    for f in range(log.foot_contact.shape[1]):
+        peaks += swing_peaks(log.foot_contact[:, f], log.foot_height[:, f], m)
+    return float(np.mean(peaks)) if peaks else float("nan")
+
+
+def torque_p95_ratio(log: EpisodeLog, skip: int = 0) -> float:
+    """95th percentile over samples and joints of |tau| / peak torque."""
+    if log.joint_torque is None or log.torque_peak is None:
+        return float("nan")
+    tau = np.abs(log.joint_torque[_mask(log, skip)])
+    if tau.size == 0:
+        return float("nan")
+    return float(np.percentile(tau / np.maximum(log.torque_peak, 1e-12), 95))
+
+
+def over_knee_speed_ratio(log: EpisodeLog, skip: int = 0) -> float:
+    """Fraction of (sample, joint) pairs faster than the T-N knee speed X1."""
+    if log.joint_vel is None or log.knee_speed is None:
+        return float("nan")
+    w = np.abs(log.joint_vel[_mask(log, skip)])
+    if w.size == 0:
+        return float("nan")
+    return float(np.mean(w > log.knee_speed))
+
+
+def upright_ratio(log: EpisodeLog, skip: int = 0, cos_threshold: float = 0.866) -> float:
+    """Biped mode: fraction of samples with the body x axis within ``acos(cos_threshold)`` of the vertical."""
+    if log.projected_gravity is None:
+        return float("nan")
+    g = log.projected_gravity[_mask(log, skip)]
+    if len(g) == 0:
+        return 0.0
+    return float(np.mean(-g[:, 0] >= cos_threshold))
+
+
+def legged_summary(logs: list[EpisodeLog], skip: int, legged: dict) -> dict[str, float]:
+    """WP4 metrics of the wheel-less robots. ``legged``: nominal_height, height_ratio_threshold,
+    moving_command_threshold, optional ``biped: {upright_cos}``."""
+    thr = legged.get("moving_command_threshold", 0.02)
+    out = {
+        "base_height_ok_ratio": _nanmean(
+            base_height_ok_ratio(log, legged["nominal_height"], legged.get("height_ratio_threshold", 0.8), skip, thr)
+            for log in logs
+        ),
+        "body_contact_count": _nanmean(body_contact_count(log) for log in logs),
+        "foot_clearance": _nanmean(foot_clearance(log, skip, thr) for log in logs),
+        "torque_p95_ratio": _nanmean(torque_p95_ratio(log, skip) for log in logs),
+        "over_knee_speed_ratio": _nanmean(over_knee_speed_ratio(log, skip) for log in logs),
+    }
+    if legged.get("biped"):
+        cos = legged["biped"].get("upright_cos", 0.866)
+        out["upright_ratio"] = _nanmean(upright_ratio(log, skip, cos) for log in logs)
+    return out
+
+
 def _nanmean(values) -> float:
     arr = np.asarray([v for v in values if v is not None], dtype=float)
     arr = arr[np.isfinite(arr)]
     return float(arr.mean()) if len(arr) else float("nan")
 
 
-def summarize(logs: list[EpisodeLog], mass: float, skip_s: float = 1.0) -> dict[str, float]:
+def summarize(logs: list[EpisodeLog], mass: float, skip_s: float = 1.0, legged: dict | None = None) -> dict[str, float]:
     """Aggregate metrics over episodes. The first ``skip_s`` seconds (and samples with ``valid == False``) are
-    excluded from tracking / attitude metrics."""
+    excluded from tracking / attitude metrics. ``legged`` (wheel-less robots) adds :func:`legged_summary`."""
     if not logs:
         return {}
     skip = int(round(skip_s / logs[0].dt))
@@ -163,6 +287,7 @@ def summarize(logs: list[EpisodeLog], mass: float, skip_s: float = 1.0) -> dict[
         "energy_per_meter": _nanmean(energy_per_meter(log) for log in logs),
         "cost_of_transport": _nanmean(cost_of_transport(log, mass) for log in logs),
         "wheel_slip_ratio": _nanmean(wheel_slip_ratio(log) for log in logs),
+        **(legged_summary(logs, skip, legged) if legged else {}),
     }
 
 

@@ -1,0 +1,72 @@
+# palm_quad biped mode, stage 2 -- balance on the rear legs in place under pushes and the full randomisation.
+# Fine-tuned from the best stage-1 checkpoint (critic warm-up: the privileged inputs appear here).
+_base_: biped1_standup.yaml
+
+episode_length_s: 20.0
+
+command_delay_ms: [0, 10]
+
+events:
+  push_robot:
+    interval_range_s: [5.0, 10.0]
+    params:
+      velocity_range: {x: [-0.1, 0.1], y: [-0.1, 0.1]}
+  physics_material:
+    params:
+      static_friction_range: [0.3, 1.2]
+      dynamic_friction_range: [0.3, 1.2]
+  add_base_mass:
+    params:
+      mass_distribution_params: [-0.01, 0.05]
+  link_mass:
+    params:
+      mass_distribution_params: [0.9, 1.1]
+  base_inertia:
+    params:
+      scale_range: [0.8, 1.2]
+  base_com:
+    params:
+      com_range: {x: [-0.005, 0.005], y: [-0.005, 0.005], z: [-0.005, 0.005]}
+  actuator_gains:
+    params:
+      stiffness_distribution_params: [0.8, 1.2]
+      damping_distribution_params: [0.8, 1.2]
+  motor_strength:
+    params:
+      strength_range: [0.8, 1.2]
+  joint_friction:
+    params:
+      static_range: [0.005, 0.022]
+      viscous_range: [0.0, 2.0e-4]
+  armature:
+    params:
+      scale_range: [0.5, 1.5]
+  battery_voltage:
+    params:
+      voltage_range: [3.6, 5.2]
+  backlash:
+    params:
+      play_range_deg: [0.0, 2.0]
+  imu_error:
+    params:
+      rpy_range_deg: [-2.0, 2.0]
+      gyro_bias_range: [-0.05, 0.05]
+
+observations:
+  critic:
+    foot_friction: {}
+    base_inertial: {}
+    kp_scale: {}
+    kd_scale: {}
+    motor_strength: {}
+    joint_friction: {}
+    command_delay: {}
+    battery_voltage: {}
+    backlash: {}
+    armature_scale: {}
+    imu_error: {}
+
+evaluation:
+  skip_s: 3.0
+  scenarios:
+    stand_up_balance: [{command: [0.0, 0.0, 0.0], duration: 15.0}]

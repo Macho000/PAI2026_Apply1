@@ -1,0 +1,82 @@
+# palm_quad Phase 3 -- Phase 2 commands + every model randomisation (WP2 "小型機向けに値を換算"), energy terms and
+# the privileged critic inputs. Fine-tuned from the Phase 2 best checkpoint with a critic-only warm-up.
+#
+# Ranges (all ESTIMATE): friction 0.3-1.2, base mass -10..+50 g, CoM +-5 mm, link masses x0.9-1.1, base inertia
+# x0.8-1.2, Kp / Kd x0.8-1.2, torque constant x0.8-1.2, Coulomb friction 0.005-0.022 N m, armature x0.5-1.5,
+# battery 3.6-5.2 V (T-N speed axis x V / 4.0), backlash 0-2 deg, IMU mounting +-2 deg, gyro bias +-0.05 rad/s,
+# command delay 0-10 ms, pushes +-0.1 m/s.
+# The WP4 robustness criterion ("all randomised ranges") is judged on this task's Play variant.
+_base_: phase2_flat3axis.yaml
+
+commands:
+  base_velocity:
+    ranges:
+      lin_vel_x: [-0.3, 0.3]
+      lin_vel_y: [-0.15, 0.15]
+      ang_vel_z: [-1.5, 1.5]
+
+rewards:
+  torque_utilization: {weight: -0.002, params: {peak: 0.1}} # sum (tau / 0.1 N m)^2
+  mech_power_legs: -0.05 # sum |tau w| [W]
+
+curriculum:
+  lin_vel_y_levels: null
+  ang_vel_z_levels: null
+
+command_delay_ms: [0, 10]
+
+events:
+  physics_material:
+    params:
+      static_friction_range: [0.3, 1.2]
+      dynamic_friction_range: [0.3, 1.2]
+  add_base_mass:
+    params:
+      mass_distribution_params: [-0.01, 0.05]
+  link_mass:
+    params:
+      mass_distribution_params: [0.9, 1.1]
+  base_inertia:
+    params:
+      scale_range: [0.8, 1.2]
+  base_com:
+    params:
+      com_range: {x: [-0.005, 0.005], y: [-0.005, 0.005], z: [-0.005, 0.005]}
+  actuator_gains:
+    params:
+      stiffness_distribution_params: [0.8, 1.2]
+      damping_distribution_params: [0.8, 1.2]
+  motor_strength:
+    params:
+      strength_range: [0.8, 1.2]
+  joint_friction:
+    params:
+      static_range: [0.005, 0.022]
+      viscous_range: [0.0, 2.0e-4]
+  armature:
+    params:
+      scale_range: [0.5, 1.5]
+  battery_voltage:
+    params:
+      voltage_range: [3.6, 5.2]
+  backlash:
+    params:
+      play_range_deg: [0.0, 2.0]
+  imu_error:
+    params:
+      rpy_range_deg: [-2.0, 2.0]
+      gyro_bias_range: [-0.05, 0.05]
+
+observations:
+  critic:
+    foot_friction: {}
+    base_inertial: {}
+    kp_scale: {}
+    kd_scale: {}
+    motor_strength: {}
+    joint_friction: {}
+    command_delay: {}
+    battery_voltage: {}
+    backlash: {}
+    armature_scale: {}
+    imu_error: {}
