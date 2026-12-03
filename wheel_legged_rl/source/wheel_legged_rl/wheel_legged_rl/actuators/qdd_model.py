@@ -22,6 +22,7 @@ direction); above ``X1`` it falls linearly to zero at ``X2``.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 
 import torch
@@ -51,6 +52,12 @@ class TNCurve:
     def geared(self, ratio: float) -> TNCurve:
         """The curve seen through an additional ideal reduction ``ratio`` (torque x ratio, speed / ratio)."""
         return TNCurve(self.y1 * ratio, self.y2 * ratio, self.x1 / ratio, self.x2 / ratio)
+
+    def speed_scaled(self, factor: float) -> TNCurve:
+        """The curve at another bus voltage: both speed axes (X1, X2) scale with ``V / V_nominal``."""
+        if factor <= 0:
+            raise ValueError(f"speed factor must be positive, got {factor}")
+        return TNCurve(self.y1, self.y2, self.x1 * factor, self.x2 * factor)
 
     def limit(self, velocity: float, same_direction: bool = True) -> float:
         """Scalar torque limit (for reports and tests); see :func:`tn_torque_limit` for the batched version."""
@@ -128,6 +135,19 @@ def tn_torque_limit(
     return torch.clamp(effort, -max_effort, max_effort)
 
 
+def tn_torque_limit_scaled(
+    effort: torch.Tensor,
+    joint_vel: torch.Tensor,
+    y1: torch.Tensor,
+    y2: torch.Tensor,
+    x1: torch.Tensor,
+    x2: torch.Tensor,
+    speed_scale: torch.Tensor,
+) -> torch.Tensor:
+    """:func:`tn_torque_limit` with both speed axes multiplied by ``speed_scale`` (battery voltage / nominal)."""
+    return tn_torque_limit(effort, joint_vel, y1, y2, x1 * speed_scale, x2 * speed_scale)
+
+
 def joint_friction(
     joint_vel: torch.Tensor, static: torch.Tensor, viscous: torch.Tensor, activation_vel: torch.Tensor
 ) -> torch.Tensor:
@@ -137,3 +157,90 @@ def joint_friction(
 
 # Unitree Go2 hip/thigh motor ("Go2HV") as published in unitree_rl_lab/assets/robots/unitree_actuators.py.
 GO2HV_CURVE = TNCurve(y1=20.2, y2=23.4, x1=13.5, x2=30.0)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Battery voltage, backlash and gain design (pure functions; used by the explicit actuator and the robot specs)
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def voltage_speed_scale(voltage: torch.Tensor | float, nominal_voltage: float) -> torch.Tensor | float:
+    """Speed-axis factor of the T-N curve at bus ``voltage``: the back-EMF limit scales linearly with the voltage
+    (``X1, X2 ~ V``); the current limit (torque axis) does not change."""
+    if nominal_voltage <= 0:
+        raise ValueError("nominal_voltage must be positive")
+    return voltage / nominal_voltage
+
+
+def backlash_step(
+    delta: torch.Tensor,
+    motor_vel: torch.Tensor,
+    out_vel: torch.Tensor,
+    motor_torque: torch.Tensor,
+    half_play: torch.Tensor,
+    motor_inertia: torch.Tensor,
+    dt: float,
+    eps: float = 1e-9,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """One explicit step of a play (dead-zone) transmission between the motor and the output.
+
+    State (output units): ``delta = q_motor - q_out`` in ``[-half_play, half_play]`` and the motor speed. While the
+    play is closed on the side the motor pushes into (``sign(delta) == sign(motor_torque)``), motor and output move
+    together and the whole ``motor_torque`` is transmitted (the motor inertia is then part of the joint armature).
+    Otherwise nothing is transmitted and the motor accelerates on its own inertia
+    (``motor_inertia``, output-referred). When it reaches the other side of the play the gap closes with a plastic
+    impact: the motor takes the output speed and its momentum change is passed to the output as an impulse torque
+    ``J_m (v_m - v_out) / dt`` for that step.
+
+    ``motor_torque`` is the torque the motor produces after the T-N limit, minus the gear friction (evaluated at the
+    motor speed). ``half_play <= 0`` means no play: the output torque equals ``motor_torque`` and the motor speed
+    follows the output (bit-identical to the model without backlash).
+
+    Returns ``(delta, motor_vel, output_torque)``.
+    """
+    no_play = half_play <= 0
+    side = torch.sign(delta)
+    in_contact = delta.abs() >= half_play - eps
+    engaged = no_play | (in_contact & (side * motor_torque > 0))
+
+    # free motion inside the play
+    acc = motor_torque / motor_inertia.clamp(min=1e-12)
+    v_free = motor_vel + dt * acc
+    d_free = delta + dt * (v_free - out_vel)
+    hit_pos = d_free >= half_play
+    hit_neg = d_free <= -half_play
+    hit = (hit_pos | hit_neg) & ~engaged
+    d_free = torch.clamp(d_free, -half_play.abs(), half_play.abs())
+    impulse = torch.where(hit, motor_inertia * (v_free - out_vel) / dt, torch.zeros_like(v_free))
+    v_free = torch.where(hit, out_vel, v_free)
+
+    delta_new = torch.where(engaged, torch.where(no_play, torch.zeros_like(delta), delta), d_free)
+    motor_vel_new = torch.where(engaged, out_vel, v_free)
+    torque_out = torch.where(engaged, motor_torque, impulse)
+    return delta_new, motor_vel_new, torque_out
+
+
+@dataclass(frozen=True)
+class PDGainDesign:
+    """Joint PD gains from the reflected inertia: ``Kp = J (2 pi f_n)^2``, ``Kd = 2 zeta sqrt(Kp J)``."""
+
+    inertia: float
+    """Armature + link inertia about the joint [kg m^2]."""
+    natural_freq_hz: float
+    damping_ratio: float
+
+    @property
+    def kp(self) -> float:
+        return self.inertia * (2.0 * math.pi * self.natural_freq_hz) ** 2
+
+    @property
+    def kd(self) -> float:
+        return 2.0 * self.damping_ratio * math.sqrt(self.kp * self.inertia)
+
+    def max_action_scale(self, peak_torque: float, factor: float = 1.5) -> float:
+        """Largest action scale with ``Kp * scale <= factor * peak_torque`` (a unit action stays near the T-N limit)."""
+        return factor * peak_torque / self.kp
+
+    def gravity_deflection(self, gravity_torque: float) -> float:
+        """Static position error under a constant load torque [rad]."""
+        return abs(gravity_torque) / self.kp

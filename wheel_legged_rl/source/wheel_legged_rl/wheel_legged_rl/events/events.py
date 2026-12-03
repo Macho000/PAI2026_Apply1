@@ -13,6 +13,7 @@ Kp / Kd errors use Isaac Lab's ``randomize_actuator_gains`` and CoM offsets ``ra
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 import torch
@@ -123,3 +124,98 @@ class randomize_rigid_body_inertia(ManagerTermBase):
         scale = torch.empty(len(env_ids), len(body_ids), 1).uniform_(*scale_range)
         inertias[env_ids[:, None], body_ids] *= scale
         asset.root_physx_view.set_inertias(inertias, env_ids)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Small legged robot (palm_quad): battery voltage, backlash, armature, IMU mounting error
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def _qdd_actuators(asset, attr: str):
+    return [a for a in asset.actuators.values() if hasattr(a, attr)]
+
+
+def randomize_battery_voltage(
+    env: ManagerBasedEnv,
+    env_ids: torch.Tensor | None,
+    asset_cfg: SceneEntityCfg,
+    voltage_range: tuple[float, float],
+    nominal_voltage: float,
+) -> None:
+    """One battery voltage per robot (shared by every joint): the speed axes of all T-N curves scale with
+    ``V / nominal_voltage`` (``QDDActuator.speed_scale``). The sampled voltage is kept in ``env.battery_voltage``."""
+    asset: Articulation = env.scene[asset_cfg.name]
+    if env_ids is None:
+        env_ids = torch.arange(env.scene.num_envs, device=asset.device)
+    if not hasattr(env, "battery_voltage"):
+        env.battery_voltage = torch.full((env.scene.num_envs,), float(nominal_voltage), device=asset.device)
+    volts = torch.empty(len(env_ids), device=asset.device).uniform_(*voltage_range)
+    env.battery_voltage[env_ids] = volts
+    for actuator in _qdd_actuators(asset, "speed_scale"):
+        actuator.speed_scale[env_ids] = (volts / nominal_voltage).unsqueeze(-1)
+
+
+def randomize_backlash(
+    env: ManagerBasedEnv,
+    env_ids: torch.Tensor | None,
+    asset_cfg: SceneEntityCfg,
+    play_range_deg: tuple[float, float],
+) -> None:
+    """Backlash per robot and joint, uniform in ``play_range_deg`` (full play at the output shaft, degrees).
+    Enables the backlash state of the actuators (``QDDActuator.backlash_enabled``) when the range is non-zero."""
+    _sample_actuator_tensor(
+        env, env_ids, asset_cfg, "half_play", (math.radians(play_range_deg[0]) / 2, math.radians(play_range_deg[1]) / 2)
+    )
+    if play_range_deg[1] > 0:
+        asset: Articulation = env.scene[asset_cfg.name]
+        for actuator in _qdd_actuators(asset, "half_play"):
+            actuator.backlash_enabled = True
+
+
+class randomize_armature(ManagerTermBase):
+    """Scale the armature (reflected rotor + gear inertia) per robot and joint (``mode="startup"``): written to
+    PhysX and to ``QDDActuator.motor_inertia`` (the inertia moving inside the backlash) together."""
+
+    def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv):
+        super().__init__(cfg, env)
+        if cfg.mode != "startup":
+            raise ValueError("randomize_armature writes PhysX joint properties: use mode='startup'")
+
+    def __call__(
+        self,
+        env: ManagerBasedEnv,
+        env_ids: torch.Tensor | None,
+        asset_cfg: SceneEntityCfg,
+        scale_range: tuple[float, float],
+    ) -> None:
+        asset: Articulation = env.scene[asset_cfg.name]
+        if env_ids is None:
+            env_ids = torch.arange(env.scene.num_envs, device=asset.device)
+        armature = asset.data.default_joint_armature.clone()
+        for actuator, local, _ in actuator_joints(asset, asset_cfg.joint_ids, "motor_inertia"):
+            scale = torch.empty(len(env_ids), len(local), device=asset.device).uniform_(*scale_range)
+            actuator.motor_inertia[env_ids[:, None], local] = actuator.armature[env_ids[:, None], local] * scale
+            joints = actuator.joint_indices
+            joint_ids = torch.arange(asset.num_joints, device=asset.device)[joints][local]
+            armature[env_ids[:, None], joint_ids] = actuator.motor_inertia[env_ids[:, None], local]
+        asset.write_joint_armature_to_sim(armature[env_ids], env_ids=env_ids)
+
+
+def randomize_imu_error(
+    env: ManagerBasedEnv,
+    env_ids: torch.Tensor | None,
+    rpy_range_deg: tuple[float, float],
+    gyro_bias_range: tuple[float, float],
+) -> None:
+    """Per-episode IMU mounting error (roll / pitch / yaw, each uniform in ``rpy_range_deg``) and gyro bias
+    [rad/s] per axis. Stored in ``env.imu_mount_rpy`` / ``env.imu_gyro_bias`` (num_envs, 3) and applied by
+    ``observations.imu_projected_gravity`` / ``imu_base_ang_vel``."""
+    n = env.scene.num_envs
+    if not hasattr(env, "imu_mount_rpy"):
+        env.imu_mount_rpy = torch.zeros(n, 3, device=env.device)
+        env.imu_gyro_bias = torch.zeros(n, 3, device=env.device)
+    if env_ids is None:
+        env_ids = torch.arange(n, device=env.device)
+    lo, hi = math.radians(rpy_range_deg[0]), math.radians(rpy_range_deg[1])
+    env.imu_mount_rpy[env_ids] = torch.empty(len(env_ids), 3, device=env.device).uniform_(lo, hi)
+    env.imu_gyro_bias[env_ids] = torch.empty(len(env_ids), 3, device=env.device).uniform_(*gyro_bias_range)

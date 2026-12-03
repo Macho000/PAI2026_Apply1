@@ -1,0 +1,74 @@
+# palm_quad Phase 2 -- flat ground, three-axis commands (vx +-0.3, vy +-0.15 m/s, yaw rate +-1.5 rad/s).
+# Fine-tuned from the Phase 1 best checkpoint (runner init_from = latest phase1_flat run / best.pt).
+_base_: _common.yaml
+
+commands:
+  base_velocity:
+    resampling_time_range: [10.0, 10.0]
+    rel_standing_envs: 0.2
+    ranges:
+      lin_vel_x: [-0.3, 0.3]
+      lin_vel_y: [-0.03, 0.03]
+      ang_vel_z: [-0.3, 0.3]
+    limit_ranges:
+      lin_vel_x: [-0.3, 0.3]
+      lin_vel_y: [-0.15, 0.15]
+      ang_vel_z: [-1.5, 1.5]
+
+rewards:
+  track_lin_vel_xy: {weight: 1.5, params: {std: 0.1}}
+  track_ang_vel_z: {weight: 0.75, params: {std: 0.5}}
+  flat_orientation: -2.5
+  lin_vel_z: -2.0
+  ang_vel_xy: -0.05
+  termination: -10.0
+  stand_still: {weight: -0.5, params: {command_threshold: 0.02}}
+  base_height: -2000.0
+  joint_deviation: -0.05
+  action_rate: -0.01
+  joint_pos_limits_legs: -10.0
+  undesired_contacts: -1.0
+  feet_slide: -0.2
+  feet_air_time: {weight: 0.0, params: {threshold: 0.1}}
+
+curriculum:
+  lin_vel_x_levels: null
+  lin_vel_y_levels:
+    params: {threshold: 0.8, delta: 0.02} # 6 checks to +-0.15
+  ang_vel_z_levels:
+    params: {threshold: 0.8, delta: 0.1} # 12 checks to +-1.5
+  terrain_levels: null
+
+evaluation:
+  num_envs: 64
+  skip_s: 1.0
+  legged: {height_ratio_threshold: 0.8, moving_command_threshold: 0.02, contact_threshold: 0.1}
+  figures: true
+  snapshot_times: [1.0, 3.0, 5.0, 7.0]
+  scenarios:
+    stand: [{command: [0.0, 0.0, 0.0], duration: 8.0}]
+    forward_0.3: [{command: [0.3, 0.0, 0.0], duration: 8.0}]
+    backward_0.3: [{command: [-0.3, 0.0, 0.0], duration: 8.0}]
+    go_stop: [{command: [0.3, 0.0, 0.0], duration: 4.0}, {command: [0.0, 0.0, 0.0], duration: 4.0}]
+    left_0.15: [{command: [0.0, 0.15, 0.0], duration: 8.0}]
+    right_0.15: [{command: [0.0, -0.15, 0.0], duration: 8.0}]
+    yaw_left_1.5: [{command: [0.0, 0.0, 1.5], duration: 8.0}]
+    yaw_right_1.5: [{command: [0.0, 0.0, -1.5], duration: 8.0}]
+    arc: [{command: [0.2, 0.0, 0.8], duration: 8.0}]
+    turn_stop: [{command: [0.0, 0.0, 1.0], duration: 4.0}, {command: [0.0, 0.0, 0.0], duration: 4.0}]
+  criteria:
+    fall_rate: {max: 0.01}
+    vx_rmse: {max: 0.05}
+    yaw_rate_rmse: {max: 0.2}
+    standstill_speed: {max: 0.02}
+    base_height_ok_ratio: {min: 0.95}
+    body_contact_count: {max: 0}
+    foot_clearance: {min: 0.005}
+    torque_p95_ratio: {max: 0.7}
+    over_knee_speed_ratio: {max: 0.05}
+  selection_weights:
+    vx_rmse: 1.0
+    yaw_rate_rmse: 0.5
+    fall_rate: 10.0
+    standstill_speed: 1.0
+    body_contact_count: 0.1

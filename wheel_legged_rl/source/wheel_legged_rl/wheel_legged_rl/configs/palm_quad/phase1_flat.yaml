@@ -1,0 +1,84 @@
+# palm_quad Phase 1 -- flat ground: stand still, then walk forward / backward (two-stage curriculum, as Go2-W).
+#
+# Stage 1 "stand": every command is below 0.02 m/s -> stand_still + base_height are learnt;
+# stage 2 "walk": once the gate passes, the vx range grows by `delta` per check up to +-0.3 m/s.
+# feet_air_time is prepared with weight 0 (user's hypothesis: without wheels the robot lifts its feet anyway).
+# The "shuffling" check is the foot_clearance criterion below (>= 5 mm); if it fails, give feet_air_time a weight:
+#   train.py --task WL-PalmQuad-Phase1-Flat-v0 env.rewards.feet_air_time.weight=0.5
+_base_: _common.yaml
+
+commands:
+  base_velocity:
+    resampling_time_range: [10.0, 10.0]
+    rel_standing_envs: 0.2
+    ranges:
+      lin_vel_x: [-0.015, 0.015]
+      lin_vel_y: [0.0, 0.0]
+      ang_vel_z: [0.0, 0.0]
+    limit_ranges:
+      lin_vel_x: [-0.3, 0.3]
+      lin_vel_y: [0.0, 0.0]
+      ang_vel_z: [0.0, 0.0]
+
+rewards:
+  track_lin_vel_xy: {weight: 1.5, params: {std: 0.1}} # exp(-|v - v*|^2 / 0.1^2)
+  track_ang_vel_z: {weight: 0.75, params: {std: 0.5}}
+  flat_orientation: -2.5
+  lin_vel_z: -2.0
+  ang_vel_xy: -0.05
+  termination: -10.0
+  stand_still: {weight: -0.5, params: {command_threshold: 0.02}} # sum |q - q0| [rad] while ||cmd|| < 0.02
+  base_height: -2000.0 # (h - 0.047 m)^2: Go2-W's -30 scaled by (0.408 / 0.047)^2 ~ 75
+  joint_deviation: -0.05 # sum |q - q0| [rad], always (posture)
+  action_rate: -0.01
+  joint_pos_limits_legs: -10.0
+  undesired_contacts: -1.0 # base / hip / thigh touching the ground (0.1 N)
+  feet_slide: -0.2 # sum over feet in contact of |v_xy| [m/s]
+  feet_air_time: {weight: 0.0, params: {threshold: 0.1}} # prepared, off (see the header)
+
+curriculum:
+  lin_vel_x_levels:
+    params:
+      threshold: 0.8
+      delta: 0.02 # 15 checks from +-0.015 to +-0.3
+      stand_gate:
+        min_time_out_ratio: 0.95
+        max_cost:
+          stand_still: 0.5 # [rad]
+          base_height: 1.0e-5 # [m^2] -> ~3 mm RMS
+        consecutive: 3
+  lin_vel_y_levels: null
+  ang_vel_z_levels: null
+  terrain_levels: null
+
+# Used by scripts/evaluate.py. Criteria = WP4 pass criteria (initial values; change them here).
+evaluation:
+  num_envs: 64
+  skip_s: 1.0
+  legged:
+    height_ratio_threshold: 0.8 # "prone" check: base height >= 80 % of nominal ...
+    moving_command_threshold: 0.02 # ... while walking (||cmd|| above this)
+    contact_threshold: 0.1 # [N]
+  figures: true # images for the visual check (docs/palm_quad/IMAGE_CHECKLIST.md)
+  snapshot_times: [1.0, 3.0, 5.0, 7.0]
+  scenarios:
+    stand: [{command: [0.0, 0.0, 0.0], duration: 8.0}]
+    forward_0.15: [{command: [0.15, 0.0, 0.0], duration: 8.0}]
+    forward_0.3: [{command: [0.3, 0.0, 0.0], duration: 8.0}]
+    backward_0.15: [{command: [-0.15, 0.0, 0.0], duration: 8.0}]
+    backward_0.3: [{command: [-0.3, 0.0, 0.0], duration: 8.0}]
+    go_stop: [{command: [0.3, 0.0, 0.0], duration: 4.0}, {command: [0.0, 0.0, 0.0], duration: 4.0}]
+  criteria:
+    fall_rate: {max: 0.01}
+    vx_rmse: {max: 0.05}
+    standstill_speed: {max: 0.02}
+    base_height_ok_ratio: {min: 0.95}
+    body_contact_count: {max: 0}
+    foot_clearance: {min: 0.005}
+    torque_p95_ratio: {max: 0.7}
+    over_knee_speed_ratio: {max: 0.05}
+  selection_weights:
+    vx_rmse: 1.0
+    fall_rate: 10.0
+    standstill_speed: 1.0
+    body_contact_count: 0.1

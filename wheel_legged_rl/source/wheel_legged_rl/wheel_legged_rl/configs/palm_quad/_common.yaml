@@ -1,0 +1,70 @@
+# palm_quad -- settings shared by every phase (each phase file starts with `_base_: _common.yaml`).
+#
+# Robot: robots/palm_quad.py (all values ESTIMATE, status 推定). Physics 2 ms; the policy rate (50 / 100 Hz) is
+# set by the task id (WL-PalmQuad-<phase>-v0 = 50 Hz, ...-100Hz-v0 = 100 Hz), not here.
+# Every reward weight lives in the phase files; unlisted terms are disabled (weight 0, pruned).
+# Command delay: `command_delay_ms: [lo, hi]` (converted to physics steps, shared by all joints).
+# Solver iterations / contact offset: robots/palm_quad.py, or e.g.
+#   scene: {robot: {spawn: {articulation_props: {solver_position_iteration_count: 16}}}}
+
+episode_length_s: 20.0
+
+scene:
+  num_envs: 4096
+  env_spacing: 0.5
+
+terminations:
+  bad_orientation:
+    params: {limit_angle: 0.8}
+
+terrain:
+  generator:
+    size: [8.0, 8.0]
+    border_width: 10.0 # 0.3 m/s x 20 s = 6 m
+    num_rows: 5
+    num_cols: 5
+    curriculum: false
+  max_init_terrain_level: 0
+  friction: {static: 1.0, dynamic: 1.0}
+  sub_terrains:
+    flat: {type: flat, proportion: 1.0}
+
+command_delay_ms: [0, 0]
+
+# Model randomisation: off in phases 1-2 (phase 3 turns everything on)
+events:
+  physics_material:
+    params:
+      static_friction_range: [0.8, 0.8]
+      dynamic_friction_range: [0.6, 0.6]
+  add_base_mass:
+    params:
+      mass_distribution_params: [-0.01, 0.01]
+  push_robot:
+    interval_range_s: [10.0, 15.0]
+    params:
+      velocity_range: {x: [-0.1, 0.1], y: [-0.1, 0.1]}
+  link_mass: null
+  base_inertia: null
+  base_com: null
+  actuator_gains: null
+  motor_strength: null
+  joint_friction: null
+  armature: null
+  battery_voltage: null
+  backlash: null
+  imu_error: null
+
+observations:
+  critic: # privileged randomisation values: phase 3 on
+    foot_friction: null
+    base_inertial: null
+    kp_scale: null
+    kd_scale: null
+    motor_strength: null
+    joint_friction: null
+    command_delay: null
+    battery_voltage: null
+    backlash: null
+    armature_scale: null
+    imu_error: null

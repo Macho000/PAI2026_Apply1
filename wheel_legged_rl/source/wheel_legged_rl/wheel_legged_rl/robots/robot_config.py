@@ -1,8 +1,11 @@
-"""Robot-agnostic description of a four-wheel-leg robot (pure data, no Isaac imports).
+"""Robot-agnostic description of a legged robot, with or without driven wheels (pure data, no Isaac imports).
 
 Everything robot-specific lives in one :class:`RobotSpec` instance (see ``robots/go2w.py``). The environment
 (``envs/base_env_cfg.py``), the asset builder (``robots/builder.py``) and the deploy exporter only read this object,
 so porting to a new robot means writing a new spec -- not touching RL logic.
+
+Wheels are optional: a spec without ``wheel_joint_names`` is a pure legged robot (e.g. ``robots/palm_quad.py``),
+which names its feet in ``foot_body_names`` instead; the wheel checks are then skipped.
 """
 
 from __future__ import annotations
@@ -92,6 +95,11 @@ class RobotSpec:
     self_collisions: bool = False
     solver_position_iterations: int = 4
     solver_velocity_iterations: int = 0
+    contact_offset: float | None = None
+    """PhysX contact offset of every collision shape [m]. None keeps the importer default (about 2 cm, far too large
+    for a 10 cm robot: contacts would be generated while the feet are still in the air)."""
+    rest_offset: float | None = None
+    """PhysX rest offset [m] (None: importer default)."""
 
     # --- topology ----------------------------------------------------------------------------------------------------
     base_body_name: str = "base"
@@ -100,6 +108,10 @@ class RobotSpec:
     wheel_joint_names: tuple[str, ...] = ()
     wheel_body_names: tuple[str, ...] = ()
     """Wheel bodies, same order as :attr:`wheel_joint_names`."""
+    foot_body_names: tuple[str, ...] = ()
+    """Foot bodies (contact sensors, air time, slip, clearance). Required when the robot has no wheels."""
+    foot_ground_offset: float = 0.0
+    """Height of a foot body's origin above flat ground while the foot stands on it [m] (pad: 3 mm)."""
     sdk_joint_order: tuple[str, ...] = ()
     """Joint order of the real robot's low-level interface (motor index i = sdk_joint_order[i])."""
 
@@ -114,6 +126,8 @@ class RobotSpec:
     nominal_base_height: float = 0.0
     """Base height at the default pose on flat ground [m] (from the URDF audit)."""
     soft_joint_pos_limit_factor: float = 0.9
+    nominal_bus_voltage: float | None = None
+    """Battery voltage the T-N curves are given for [V] (battery-voltage randomisation scales their speed axes)."""
 
     # --- actuation ---------------------------------------------------------------------------------------------------
     actuators: dict[str, ActuatorSpec] = field(default_factory=dict)
@@ -141,6 +155,10 @@ class RobotSpec:
         return len(self.wheel_joint_names)
 
     @property
+    def has_wheels(self) -> bool:
+        return self.num_wheels > 0
+
+    @property
     def action_dim(self) -> int:
         return self.num_legs_joints + self.num_wheels
 
@@ -158,16 +176,22 @@ class RobotSpec:
 
     def validate(self) -> None:
         """Consistency checks that do not need the asset. Raises ``ValueError`` on the first problem."""
-        if not self.leg_joint_names or not self.wheel_joint_names:
-            raise ValueError("leg_joint_names and wheel_joint_names must be non-empty")
+        if not self.leg_joint_names:
+            raise ValueError("leg_joint_names must be non-empty")
         if set(self.leg_joint_names) & set(self.wheel_joint_names):
             raise ValueError("a joint cannot be both leg and wheel")
-        if len(self.wheel_body_names) != len(self.wheel_joint_names):
-            raise ValueError("wheel_body_names must match wheel_joint_names one-to-one")
         if self.sdk_joint_order and sorted(self.sdk_joint_order) != sorted(self.all_joint_names):
             raise ValueError("sdk_joint_order must be a permutation of leg + wheel joints")
-        if self.wheel_radius <= 0:
-            raise ValueError("wheel_radius must be positive")
+        if self.has_wheels:
+            if len(self.wheel_body_names) != len(self.wheel_joint_names):
+                raise ValueError("wheel_body_names must match wheel_joint_names one-to-one")
+            if self.wheel_radius <= 0:
+                raise ValueError("wheel_radius must be positive")
+        else:
+            if self.wheel_body_names:
+                raise ValueError("wheel_body_names given without wheel_joint_names")
+            if not self.foot_body_names:
+                raise ValueError("a robot without wheels needs foot_body_names")
         for name in self.all_joint_names:
             act = self.actuator_for(name)
             if name in self.wheel_joint_names and not isinstance(act, WheelActuatorSpec):
@@ -179,3 +203,10 @@ class RobotSpec:
                 raise ValueError(f"wheel joint '{name}' must default to 0 (continuous joint)")
         if self.init_base_height < self.nominal_base_height:
             raise ValueError("init_base_height below the nominal stance height would spawn the wheels in the ground")
+        for name, value in (("contact_offset", self.contact_offset), ("rest_offset", self.rest_offset)):
+            if value is not None and value < 0:
+                raise ValueError(f"{name} must be non-negative")
+        if self.contact_offset is not None and self.rest_offset is not None and self.rest_offset >= self.contact_offset:
+            raise ValueError("rest_offset must be smaller than contact_offset")
+        if self.nominal_bus_voltage is not None and self.nominal_bus_voltage <= 0:
+            raise ValueError("nominal_bus_voltage must be positive")

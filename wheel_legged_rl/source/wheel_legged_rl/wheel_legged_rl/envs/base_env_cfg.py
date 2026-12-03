@@ -379,6 +379,8 @@ class WheelLeggedInfoCfg:
     wheel_radius: float = MISSING
     wheel_axis: tuple[float, float, float] = MISSING
     base_body_name: str = MISSING
+    foot_body_names: list[str] = []
+    """Feet of a wheel-less robot (empty for the wheel-leg robots)."""
 
 
 @configclass
@@ -511,6 +513,9 @@ def finalize(cfg: WheelLeggedEnvCfg) -> None:
     """Derived settings that depend on the final values (call after every override)."""
     cfg.sim.render_interval = cfg.decimation
     cfg.sim.physics_material = cfg.scene.terrain.physics_material
+    for actuator in cfg.scene.robot.actuators.values():  # integration step of the backlash model
+        if hasattr(actuator, "physics_dt"):
+            actuator.physics_dt = cfg.sim.dt
     if cfg.scene.height_scanner is not None:
         cfg.scene.height_scanner.update_period = cfg.decimation * cfg.sim.dt
     if cfg.scene.contact_forces is not None:

@@ -1,0 +1,47 @@
+# palm_quad biped mode, stage 3 -- walk on the rear legs. Commands are in the heading frame (the belly direction,
+# the body x axis points up): vx +-0.15 m/s (ESTIMATE), yaw rate +-0.5 rad/s, no lateral command.
+# feet_air_time is on (rear feet only); the front feet still must not touch the ground.
+_base_: biped2_balance.yaml
+
+commands:
+  base_velocity:
+    rel_standing_envs: 0.2
+    ranges: {lin_vel_x: [-0.03, 0.03], lin_vel_y: [0.0, 0.0], ang_vel_z: [-0.1, 0.1]}
+    limit_ranges: {lin_vel_x: [-0.15, 0.15], lin_vel_y: [0.0, 0.0], ang_vel_z: [-0.5, 0.5]}
+
+rewards:
+  track_lin_vel_heading: {weight: 1.5, params: {std: 0.1, forward_axis: [0.0, 0.0, -1.0]}}
+  track_ang_vel_world_z: {weight: 0.75, params: {std: 0.5}}
+  feet_air_time:
+    weight: 1.0
+    params:
+      threshold: 0.1
+      sensor_cfg: {body_names: [RL_foot, RR_foot]}
+  feet_slide: -0.2
+
+curriculum:
+  lin_vel_x_levels:
+    params: {threshold: 0.8, delta: 0.01, reward_term_name: track_lin_vel_heading}
+  ang_vel_z_levels:
+    params: {threshold: 0.8, delta: 0.05, reward_term_name: track_ang_vel_world_z}
+
+evaluation:
+  skip_s: 3.0
+  legged:
+    velocity_frame: heading # velocities for the tracking metrics: belly direction, world yaw rate
+    forward_axis: [0.0, 0.0, -1.0]
+  scenarios:
+    forward_0.1: [{command: [0.0, 0.0, 0.0], duration: 3.0}, {command: [0.1, 0.0, 0.0], duration: 8.0}]
+    backward_0.1: [{command: [0.0, 0.0, 0.0], duration: 3.0}, {command: [-0.1, 0.0, 0.0], duration: 8.0}]
+    turn_0.5: [{command: [0.0, 0.0, 0.0], duration: 3.0}, {command: [0.0, 0.0, 0.5], duration: 8.0}]
+  criteria:
+    fall_rate: {max: 0.01}
+    upright_ratio: {min: 0.95}
+    vx_rmse: {max: 0.05}
+    yaw_rate_rmse: {max: 0.2}
+    torque_p95_ratio: {max: 0.7}
+    foot_clearance: {min: 0.005}
+  selection_weights:
+    fall_rate: 10.0
+    upright_ratio: -1.0
+    vx_rmse: 1.0

@@ -17,7 +17,7 @@ from .robot_config import ActuatorSpec, RobotSpec, WheelActuatorSpec
 CACHE_DIR = Path(os.environ.get("WL_CACHE_DIR", Path.home() / ".cache" / "wheel_legged_rl"))
 
 
-def actuator_cfg(spec: ActuatorSpec) -> LegActuatorCfg | WheelActuatorCfg:
+def actuator_cfg(spec: ActuatorSpec, physics_dt: float = 0.005) -> LegActuatorCfg | WheelActuatorCfg:
     curve = spec.resolved_curve()
     fs, fd = spec.resolved_friction()
     common = dict(
@@ -37,6 +37,7 @@ def actuator_cfg(spec: ActuatorSpec) -> LegActuatorCfg | WheelActuatorCfg:
         model_friction_static=fs,
         model_friction_viscous=fd,
         model_friction_activation_vel=spec.friction_activation_vel,
+        physics_dt=physics_dt,
     )
     if isinstance(spec, WheelActuatorSpec):
         return WheelActuatorCfg(stiffness=0.0, **common)
@@ -44,9 +45,14 @@ def actuator_cfg(spec: ActuatorSpec) -> LegActuatorCfg | WheelActuatorCfg:
 
 
 def build_articulation_cfg(
-    spec: RobotSpec, prim_path: str = "{ENV_REGEX_NS}/Robot", fix_base: bool = False
+    spec: RobotSpec, prim_path: str = "{ENV_REGEX_NS}/Robot", fix_base: bool = False, physics_dt: float = 0.005
 ) -> ArticulationCfg:
     spec.validate()
+    collision_props = None
+    if spec.contact_offset is not None or spec.rest_offset is not None:
+        collision_props = sim_utils.CollisionPropertiesCfg(
+            contact_offset=spec.contact_offset, rest_offset=spec.rest_offset
+        )
     rigid_props = sim_utils.RigidBodyPropertiesCfg(
         disable_gravity=False,
         retain_accelerations=False,
@@ -67,13 +73,15 @@ def build_articulation_cfg(
             usd_path=spec.usd_path,
             activate_contact_sensors=True,
             rigid_props=rigid_props,
+            collision_props=collision_props,
             articulation_props=articulation_props,
         )
     else:
         if not spec.urdf_path or not Path(spec.urdf_path).is_file():
             raise FileNotFoundError(
                 f"URDF for '{spec.name}' not found at {spec.urdf_path}. "
-                "Run scripts/fetch_go2w_description.sh or set the path in the RobotSpec / environment."
+                "Run scripts/fetch_go2w_description.sh (Go2-W) or scripts/gen_palm_quad.py (palm_quad), "
+                "or set the path in the RobotSpec / environment."
             )
         urdf = prepare_urdf(
             spec.urdf_path,
@@ -96,6 +104,7 @@ def build_articulation_cfg(
                 gains=UrdfConverterCfg.JointDriveCfg.PDGainsCfg(stiffness=0.0, damping=0.0),
             ),
             rigid_props=rigid_props,
+            collision_props=collision_props,
             articulation_props=articulation_props,
         )
     return ArticulationCfg(
@@ -107,5 +116,5 @@ def build_articulation_cfg(
             joint_vel={".*": 0.0},
         ),
         soft_joint_pos_limit_factor=spec.soft_joint_pos_limit_factor,
-        actuators={name: actuator_cfg(a) for name, a in spec.actuators.items()},
+        actuators={name: actuator_cfg(a, physics_dt) for name, a in spec.actuators.items()},
     )
